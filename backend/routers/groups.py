@@ -1,14 +1,27 @@
-"""Study group routes: create groups, join them and list their members."""
+"""Study group routes: create groups, join them and chat with their members."""
 from typing import Any, Dict, List, Optional
+from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
+from fastapi.responses import Response
 from psycopg2.errors import UniqueViolation
 
 from backend.database import get_db
 from backend.dependencies import get_current_user
-from backend.models import GroupCreate, GroupMemberOut, GroupOut, JoinRequestOut
+from backend.models import (
+    GroupAttachmentLink,
+    GroupAttachmentOut,
+    GroupCreate,
+    GroupMemberOut,
+    GroupMessageCreate,
+    GroupMessageOut,
+    GroupOut,
+    JoinRequestOut,
+)
 
 router = APIRouter(tags=["groups"])
+
+_MAX_ATTACHMENT_SIZE = 10 * 1024 * 1024  # 10 MB por arquivo
 
 _GROUP_SELECT = """
 SELECT
@@ -55,6 +68,34 @@ SELECT
 FROM group_join_requests AS jr
 JOIN users AS u ON u.id = jr.user_id
 LEFT JOIN academic_profiles AS ap ON ap.user_id = jr.user_id
+"""
+
+_GROUP_MESSAGE_SELECT = """
+SELECT
+    gm.id,
+    gm.group_id,
+    gm.user_id,
+    COALESCE(NULLIF(ap.name, ''), split_part(u.email, '@', 1)) AS author_name,
+    gm.content,
+    gm.created_at,
+    (gm.user_id = %(current_user_id)s) AS is_own
+FROM group_messages AS gm
+JOIN users AS u ON u.id = gm.user_id
+LEFT JOIN academic_profiles AS ap ON ap.user_id = gm.user_id
+"""
+
+_GROUP_ATTACHMENT_SELECT = """
+SELECT
+    a.id,
+    a.message_id,
+    a.group_id,
+    a.kind,
+    a.title,
+    a.url,
+    a.file_name,
+    a.file_size,
+    a.content_type
+FROM group_attachments AS a
 """
 
 
@@ -108,6 +149,45 @@ def _require_admin(cur, group_id: int, user_id: int) -> None:
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Apenas administradores podem gerenciar solicitações.",
         )
+
+
+def _require_member(cur, group_id: int, user_id: int) -> None:
+    """Restrict the group chat to students who participate in the group."""
+    if _membership(cur, group_id, user_id) is None:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Apenas integrantes podem acessar o chat deste grupo.",
+        )
+
+
+def _fetch_attachments(cur, message_ids: List[int]) -> Dict[int, List[Dict[str, Any]]]:
+    """Fetch every attachment for the given messages in a single query."""
+    if not message_ids:
+        return {}
+    cur.execute(
+        f"{_GROUP_ATTACHMENT_SELECT} "
+        "WHERE a.message_id = ANY(%(message_ids)s) "
+        "ORDER BY a.id ASC",
+        {"message_ids": message_ids},
+    )
+    grouped: Dict[int, List[Dict[str, Any]]] = {message_id: [] for message_id in message_ids}
+    for row in cur.fetchall():
+        grouped[row["message_id"]].append(GroupAttachmentOut(**row))
+    return grouped
+
+
+def _fetch_message(cur, message_id: int, current_user_id: int) -> Dict[str, Any]:
+    """Fetch a chat message with its author and attachments."""
+    cur.execute(
+        f"{_GROUP_MESSAGE_SELECT} WHERE gm.id = %(message_id)s",
+        {"message_id": message_id, "current_user_id": current_user_id},
+    )
+    message = cur.fetchone()
+    attachments = _fetch_attachments(cur, [message_id])
+    message["attachments"] = [
+        attachment.model_dump() for attachment in attachments.get(message_id, [])
+    ]
+    return message
 
 
 @router.post("/groups", response_model=GroupOut, status_code=status.HTTP_201_CREATED)
@@ -275,6 +355,189 @@ def list_group_members(
         members = cur.fetchall()
 
     return [GroupMemberOut(**member) for member in members]
+
+
+@router.get("/groups/{group_id}/messages", response_model=List[GroupMessageOut])
+def list_group_messages(
+    group_id: int,
+    limit: int = Query(default=50, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+    current_user: dict = Depends(get_current_user),
+    db=Depends(get_db),
+):
+    """Return the chat history to the group's members, newest page first."""
+    with db.cursor() as cur:
+        _require_group(cur, group_id)
+        _require_member(cur, group_id, current_user["id"])
+        cur.execute(
+            f"{_GROUP_MESSAGE_SELECT} "
+            "WHERE gm.group_id = %(group_id)s "
+            "ORDER BY gm.created_at DESC, gm.id DESC "
+            "LIMIT %(limit)s OFFSET %(offset)s",
+            {
+                "group_id": group_id,
+                "current_user_id": current_user["id"],
+                "limit": limit,
+                "offset": offset,
+            },
+        )
+        messages = cur.fetchall()
+        attachments = _fetch_attachments(cur, [message["id"] for message in messages])
+        for message in messages:
+            message["attachments"] = [
+                attachment.model_dump()
+                for attachment in attachments.get(message["id"], [])
+            ]
+
+    # Fetching the newest page first keeps pagination simple; reverse for display.
+    return [GroupMessageOut(**message) for message in reversed(messages)]
+
+
+@router.post(
+    "/groups/{group_id}/messages",
+    response_model=GroupMessageOut,
+    status_code=status.HTTP_201_CREATED,
+)
+def create_group_message(
+    group_id: int,
+    message_in: GroupMessageCreate,
+    current_user: dict = Depends(get_current_user),
+    db=Depends(get_db),
+):
+    """Send a message to the group chat as one of its members."""
+    with db.cursor() as cur:
+        _require_group(cur, group_id)
+        _require_member(cur, group_id, current_user["id"])
+        cur.execute(
+            """
+            INSERT INTO group_messages (group_id, user_id, content)
+            VALUES (%s, %s, %s)
+            RETURNING id
+            """,
+            (group_id, current_user["id"], message_in.content),
+        )
+        message_id = cur.fetchone()["id"]
+        if message_in.attachment is not None:
+            cur.execute(
+                """
+                INSERT INTO group_attachments (message_id, group_id, kind, title, url)
+                VALUES (%s, %s, 'link', %s, %s)
+                """,
+                (
+                    message_id,
+                    group_id,
+                    message_in.attachment.title,
+                    message_in.attachment.url,
+                ),
+            )
+        message = _fetch_message(cur, message_id, current_user["id"])
+
+    db.commit()
+    return GroupMessageOut(**message)
+
+
+@router.post(
+    "/groups/{group_id}/messages/file",
+    response_model=GroupMessageOut,
+    status_code=status.HTTP_201_CREATED,
+)
+async def create_group_file_message(
+    group_id: int,
+    file: UploadFile = File(...),
+    content: str = Form(default=""),
+    current_user: dict = Depends(get_current_user),
+    db=Depends(get_db),
+):
+    """Attach a study file to a chat message as one of its members."""
+    with db.cursor() as cur:
+        _require_group(cur, group_id)
+        _require_member(cur, group_id, current_user["id"])
+
+        message_text = content.strip()
+        if len(message_text) > 2000:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="A mensagem deve ter no máximo 2000 caracteres.",
+            )
+
+        file_data = await file.read()
+        if not file_data:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="O arquivo está vazio.",
+            )
+        if len(file_data) > _MAX_ATTACHMENT_SIZE:
+            raise HTTPException(
+                status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                detail="O arquivo deve ter no máximo 10 MB.",
+            )
+
+        file_name = (file.filename or "anexo").strip()[:255] or "anexo"
+        cur.execute(
+            """
+            INSERT INTO group_messages (group_id, user_id, content)
+            VALUES (%s, %s, %s)
+            RETURNING id
+            """,
+            (group_id, current_user["id"], message_text),
+        )
+        message_id = cur.fetchone()["id"]
+        cur.execute(
+            """
+            INSERT INTO group_attachments (
+                message_id, group_id, kind, title, file_name, content_type, file_data, file_size
+            )
+            VALUES (%s, %s, 'file', %s, %s, %s, %s, %s)
+            """,
+            (
+                message_id,
+                group_id,
+                file_name,
+                file_name,
+                file.content_type or "application/octet-stream",
+                file_data,
+                len(file_data),
+            ),
+        )
+        message = _fetch_message(cur, message_id, current_user["id"])
+
+    db.commit()
+    return GroupMessageOut(**message)
+
+
+@router.get("/groups/{group_id}/attachments/{attachment_id}/download")
+def download_group_attachment(
+    group_id: int,
+    attachment_id: int,
+    current_user: dict = Depends(get_current_user),
+    db=Depends(get_db),
+):
+    """Return an attached file to the members of the group that received it."""
+    with db.cursor() as cur:
+        _require_group(cur, group_id)
+        _require_member(cur, group_id, current_user["id"])
+        cur.execute(
+            """
+            SELECT file_name, content_type, file_data
+            FROM group_attachments
+            WHERE id = %s AND group_id = %s AND kind = 'file'
+            """,
+            (attachment_id, group_id),
+        )
+        attachment = cur.fetchone()
+
+    if attachment is None or attachment["file_data"] is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Anexo não encontrado.",
+        )
+
+    filename = quote((attachment["file_name"] or "anexo").replace('"', "").replace("\n", ""))
+    return Response(
+        content=bytes(attachment["file_data"]),
+        media_type=attachment["content_type"] or "application/octet-stream",
+        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{filename}"},
+    )
 
 
 @router.post("/groups/{group_id}/join", response_model=GroupOut)
