@@ -218,6 +218,12 @@ export default function Groups() {
         </div>
       )}
 
+      {location.state?.deleted && (
+        <div className="alert alert-success" role="status">
+          Grupo excluído com sucesso.
+        </div>
+      )}
+
       <form className="panel search-panel" onSubmit={handleSubmit}>
         <div className="field">
           <label htmlFor="group-subject-filter">Matéria ou assunto</label>

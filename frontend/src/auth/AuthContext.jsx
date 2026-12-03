@@ -60,8 +60,14 @@ export function AuthProvider({ children }) {
     clearSession();
   }
 
+  async function deleteAccount(password) {
+    if (!token) throw new Error('Sessão inválida. Entre novamente.');
+    await authApi.deleteAccount(password, token);
+    clearSession();
+  }
+
   const value = useMemo(
-    () => ({ token, user, loading, login, register, logout }),
+    () => ({ token, user, loading, login, register, logout, deleteAccount }),
     [token, user, loading],
   );
 

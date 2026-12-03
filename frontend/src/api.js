@@ -87,6 +87,14 @@ export const authApi = {
   me(token) {
     return apiFetch('/me', { token });
   },
+
+  deleteAccount(password, token) {
+    return apiFetch('/me', {
+      method: 'DELETE',
+      token,
+      body: { password },
+    });
+  },
 };
 
 export const profileApi = {
@@ -145,6 +153,20 @@ export const groupsApi = {
 
   members(groupId, token) {
     return apiFetch(`/groups/${encodeURIComponent(groupId)}/members`, { token });
+  },
+
+  removeMember(groupId, userId, token) {
+    return apiFetch(
+      `/groups/${encodeURIComponent(groupId)}/members/${encodeURIComponent(userId)}`,
+      { method: 'DELETE', token },
+    );
+  },
+
+  remove(groupId, token) {
+    return apiFetch(`/groups/${encodeURIComponent(groupId)}`, {
+      method: 'DELETE',
+      token,
+    });
   },
 
   messages(groupId, token, { limit = 50, offset = 0 } = {}) {
@@ -224,6 +246,13 @@ export const quizApi = {
 
   list(groupId, token) {
     return apiFetch(`/groups/${encodeURIComponent(groupId)}/questionnaires`, { token });
+  },
+
+  remove(questionnaireId, token) {
+    return apiFetch(`/questionnaires/${encodeURIComponent(questionnaireId)}`, {
+      method: 'DELETE',
+      token,
+    });
   },
 
   get(questionnaireId, token) {

@@ -1,7 +1,7 @@
 """Group questionnaires: create quizzes, answer them and rank the results."""
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Response, status
 
 from backend.database import get_db
 from backend.dependencies import get_current_user
@@ -72,11 +72,11 @@ def _require_member(cur, group_id: int, user_id: int) -> None:
 
 
 def _require_admin(cur, group_id: int, user_id: int) -> None:
-    """Restrict questionnaire creation to the group's administrators."""
+    """Restrict questionnaire management to the group's administrators."""
     if _membership(cur, group_id, user_id) != "admin":
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Apenas administradores podem criar questionários.",
+            detail="Apenas administradores podem gerenciar questionários.",
         )
 
 
@@ -313,6 +313,28 @@ def list_questionnaires(
         quizzes = cur.fetchall()
 
     return [QuizOut(**quiz) for quiz in quizzes]
+
+
+@router.delete(
+    "/questionnaires/{questionnaire_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+)
+def delete_questionnaire(
+    questionnaire_id: int,
+    current_user: dict = Depends(get_current_user),
+    db=Depends(get_db),
+):
+    """Delete a questionnaire and its answers as a group administrator."""
+    with db.cursor() as cur:
+        questionnaire = _require_questionnaire(cur, questionnaire_id)
+        _require_admin(cur, questionnaire["group_id"], current_user["id"])
+        cur.execute(
+            "DELETE FROM group_questionnaires WHERE id = %s",
+            (questionnaire_id,),
+        )
+
+    db.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @router.get("/questionnaires/{questionnaire_id}", response_model=QuizDetailOut)

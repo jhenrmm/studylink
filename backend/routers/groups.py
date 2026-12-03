@@ -143,11 +143,11 @@ def _require_not_member(cur, group_id: int, user_id: int) -> None:
 
 
 def _require_admin(cur, group_id: int, user_id: int) -> None:
-    """Restrict request management to the group's administrators."""
+    """Restrict group management to the group's administrators."""
     if _membership(cur, group_id, user_id) != "admin":
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Apenas administradores podem gerenciar solicitações.",
+            detail="Apenas administradores podem gerenciar o grupo.",
         )
 
 
@@ -355,6 +355,73 @@ def list_group_members(
         members = cur.fetchall()
 
     return [GroupMemberOut(**member) for member in members]
+
+
+@router.delete(
+    "/groups/{group_id}/members/{user_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+)
+def remove_group_member(
+    group_id: int,
+    user_id: int,
+    current_user: dict = Depends(get_current_user),
+    db=Depends(get_db),
+):
+    """Remove a regular member from the group as one of its administrators."""
+    with db.cursor() as cur:
+        _require_group(cur, group_id)
+        _require_admin(cur, group_id, current_user["id"])
+
+        cur.execute(
+            "SELECT role FROM group_members WHERE group_id = %s AND user_id = %s",
+            (group_id, user_id),
+        )
+        member = cur.fetchone()
+        if member is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Integrante não encontrado.",
+            )
+        if member["role"] == "admin":
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Não é possível remover um administrador do grupo.",
+            )
+
+        cur.execute(
+            "DELETE FROM group_members WHERE group_id = %s AND user_id = %s",
+            (group_id, user_id),
+        )
+        # Drop the removed member's answers so they no longer appear in rankings.
+        cur.execute(
+            """
+            DELETE FROM group_quiz_responses AS r
+            USING group_questionnaires AS q
+            WHERE r.questionnaire_id = q.id
+              AND q.group_id = %s
+              AND r.user_id = %s
+            """,
+            (group_id, user_id),
+        )
+
+    db.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.delete("/groups/{group_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_group(
+    group_id: int,
+    current_user: dict = Depends(get_current_user),
+    db=Depends(get_db),
+):
+    """Delete a study group and its content as one of its administrators."""
+    with db.cursor() as cur:
+        _require_group(cur, group_id)
+        _require_admin(cur, group_id, current_user["id"])
+        cur.execute("DELETE FROM study_groups WHERE id = %s", (group_id,))
+
+    db.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @router.get("/groups/{group_id}/messages", response_model=List[GroupMessageOut])

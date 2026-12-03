@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Link, useLocation } from 'react-router-dom';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { profileApi } from '../api.js';
 import { useAuth } from '../auth/AuthContext.jsx';
 
@@ -8,11 +8,16 @@ function isMissingProfile(error) {
 }
 
 export default function Profile() {
-  const { token, user } = useAuth();
+  const { token, user, deleteAccount } = useAuth();
   const location = useLocation();
+  const navigate = useNavigate();
   const [profile, setProfile] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [confirmingDelete, setConfirmingDelete] = useState(false);
+  const [deletePassword, setDeletePassword] = useState('');
+  const [deleteError, setDeleteError] = useState('');
+  const [deleting, setDeleting] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -35,6 +40,27 @@ export default function Profile() {
       active = false;
     };
   }, [token]);
+
+  function cancelDelete() {
+    setConfirmingDelete(false);
+    setDeletePassword('');
+    setDeleteError('');
+  }
+
+  async function handleDeleteAccount(event) {
+    event.preventDefault();
+    setDeleteError('');
+    setDeleting(true);
+
+    try {
+      await deleteAccount(deletePassword);
+      navigate('/login', { replace: true, state: { deleted: true } });
+    } catch (err) {
+      setDeleteError(err.message);
+    } finally {
+      setDeleting(false);
+    }
+  }
 
   return (
     <div className="container page">
@@ -136,6 +162,67 @@ export default function Profile() {
           </aside>
         </div>
       )}
+
+      <section className="panel danger-zone">
+        <div>
+          <h2>Excluir conta</h2>
+          <p className="muted">
+            Esta ação é permanente. A conta {user?.email ? <strong>{user.email}</strong> : 'atual'},
+            os grupos que você criou, mensagens, questionários e respostas serão removidos.
+          </p>
+        </div>
+
+        {deleteError && (
+          <div className="alert alert-error" role="alert">{deleteError}</div>
+        )}
+
+        {!confirmingDelete ? (
+          <button
+            type="button"
+            className="button button-danger"
+            onClick={() => setConfirmingDelete(true)}
+          >
+            Excluir minha conta
+          </button>
+        ) : (
+          <form className="danger-zone-form" onSubmit={handleDeleteAccount}>
+            <div className="field">
+              <label htmlFor="delete-account-password">Confirme sua senha</label>
+              <input
+                id="delete-account-password"
+                type="password"
+                autoComplete="current-password"
+                placeholder="Digite sua senha atual"
+                value={deletePassword}
+                onChange={(event) => setDeletePassword(event.target.value)}
+                required
+                autoFocus
+              />
+              <small className="field-hint">
+                A senha é necessária para confirmar que é você.
+              </small>
+            </div>
+
+            <div className="danger-zone-actions">
+              <button
+                type="button"
+                className="button button-outline"
+                onClick={cancelDelete}
+                disabled={deleting}
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                className="button button-danger"
+                disabled={deleting || !deletePassword}
+              >
+                {deleting ? 'Excluindo...' : 'Excluir conta definitivamente'}
+              </button>
+            </div>
+          </form>
+        )}
+      </section>
     </div>
   );
 }

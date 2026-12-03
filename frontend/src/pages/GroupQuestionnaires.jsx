@@ -36,6 +36,8 @@ export default function GroupQuestionnaires() {
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState('');
   const [notice, setNotice] = useState('');
+  const [actionError, setActionError] = useState('');
+  const [busyQuizId, setBusyQuizId] = useState(null);
 
   useEffect(() => {
     let active = true;
@@ -168,6 +170,7 @@ export default function GroupQuestionnaires() {
 
     setSaving(true);
     setNotice('');
+    setActionError('');
 
     const payload = {
       title: form.title.trim(),
@@ -188,6 +191,30 @@ export default function GroupQuestionnaires() {
       setFormError(err.message);
     } finally {
       setSaving(false);
+    }
+  }
+
+  async function handleDeleteQuiz(quiz) {
+    if (
+      !window.confirm(
+        `Excluir o questionário "${quiz.title}"? As respostas e o ranking serão removidos. Esta ação não pode ser desfeita.`,
+      )
+    ) {
+      return;
+    }
+
+    setBusyQuizId(quiz.id);
+    setNotice('');
+    setActionError('');
+
+    try {
+      await quizApi.remove(quiz.id, token);
+      setQuizzes((current) => current.filter((item) => item.id !== quiz.id));
+      setNotice('Questionário excluído com sucesso.');
+    } catch (err) {
+      setActionError(err.message);
+    } finally {
+      setBusyQuizId(null);
     }
   }
 
@@ -223,6 +250,7 @@ export default function GroupQuestionnaires() {
       </div>
 
       {error && <div className="alert alert-error" role="alert">{error}</div>}
+      {actionError && <div className="alert alert-error" role="alert">{actionError}</div>}
       {notice && <div className="alert alert-success" role="status">{notice}</div>}
 
       {loading ? (
@@ -412,6 +440,16 @@ export default function GroupQuestionnaires() {
                       )}
                     </div>
                     <div className="quiz-card-actions">
+                      {group.is_admin && (
+                        <button
+                          type="button"
+                          className="button button-danger button-small"
+                          disabled={busyQuizId === quiz.id}
+                          onClick={() => handleDeleteQuiz(quiz)}
+                        >
+                          {busyQuizId === quiz.id ? 'Excluindo...' : 'Excluir'}
+                        </button>
+                      )}
                       <Link
                         className="button button-primary button-small"
                         to={`/groups/${groupId}/questionnaires/${quiz.id}`}

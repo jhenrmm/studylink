@@ -42,6 +42,11 @@ export default function Login() {
         </div>
 
         {error && <div className="alert alert-error" role="alert">{error}</div>}
+        {location.state?.deleted && (
+          <div className="alert alert-success" role="status">
+            Sua conta foi excluída. Esperamos ver você novamente!
+          </div>
+        )}
 
         <form onSubmit={handleSubmit} className="form">
           <div className="field">

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Link, useParams } from 'react-router-dom';
+import { Link, useNavigate, useParams } from 'react-router-dom';
 import { groupsApi } from '../api.js';
 import { useAuth } from '../auth/AuthContext.jsx';
 
@@ -26,6 +26,7 @@ function formatDate(value) {
 
 export default function GroupDetail() {
   const { groupId } = useParams();
+  const navigate = useNavigate();
   const { token } = useAuth();
   const [group, setGroup] = useState(null);
   const [members, setMembers] = useState([]);
@@ -35,6 +36,8 @@ export default function GroupDetail() {
   const [notice, setNotice] = useState('');
   const [actionError, setActionError] = useState('');
   const [busy, setBusy] = useState(false);
+  const [busyMemberId, setBusyMemberId] = useState(null);
+  const [deletingGroup, setDeletingGroup] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -119,6 +122,59 @@ export default function GroupDetail() {
       setActionError(err.message);
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function handleRemoveMember(member) {
+    const memberName = member.name || `Estudante #${member.id}`;
+    if (
+      !window.confirm(
+        `Remover ${memberName} do grupo? A pessoa poderá solicitar entrada novamente.`,
+      )
+    ) {
+      return;
+    }
+
+    setBusyMemberId(member.id);
+    setNotice('');
+    setActionError('');
+
+    try {
+      await groupsApi.removeMember(groupId, member.id, token);
+      const [groupData, membersData] = await Promise.all([
+        groupsApi.get(groupId, token),
+        groupsApi.members(groupId, token),
+      ]);
+
+      setGroup(groupData);
+      setMembers(membersData);
+      setNotice(`${memberName} foi removido do grupo.`);
+    } catch (err) {
+      setActionError(err.message);
+    } finally {
+      setBusyMemberId(null);
+    }
+  }
+
+  async function handleDeleteGroup() {
+    if (
+      !window.confirm(
+        'Excluir este grupo? Todos os membros, mensagens e questionários serão removidos. Esta ação não pode ser desfeita.',
+      )
+    ) {
+      return;
+    }
+
+    setDeletingGroup(true);
+    setNotice('');
+    setActionError('');
+
+    try {
+      await groupsApi.remove(groupId, token);
+      navigate('/groups', { replace: true, state: { deleted: true } });
+    } catch (err) {
+      setActionError(err.message);
+      setDeletingGroup(false);
     }
   }
 
@@ -213,6 +269,16 @@ export default function GroupDetail() {
                     </span>
                     {member.role === 'admin' && <span className="tag">Admin</span>}
                     <span className="muted member-date">{formatDate(member.joined_at)}</span>
+                    {group.is_admin && member.role !== 'admin' && (
+                      <button
+                        type="button"
+                        className="text-link text-link-danger"
+                        disabled={busyMemberId === member.id}
+                        onClick={() => handleRemoveMember(member)}
+                      >
+                        {busyMemberId === member.id ? 'Removendo...' : 'Remover'}
+                      </button>
+                    )}
                   </li>
                 ))}
               </ul>
@@ -295,6 +361,22 @@ export default function GroupDetail() {
                     ))}
                   </ul>
                 )}
+              </div>
+
+              <div className="requests-section">
+                <h3>Administração do grupo</h3>
+                <p className="muted">
+                  Excluir o grupo remove permanentemente os membros, as mensagens
+                  e os questionários.
+                </p>
+                <button
+                  type="button"
+                  className="button button-danger button-small"
+                  disabled={deletingGroup}
+                  onClick={handleDeleteGroup}
+                >
+                  {deletingGroup ? 'Excluindo...' : 'Excluir grupo'}
+                </button>
               </div>
             </aside>
           )}

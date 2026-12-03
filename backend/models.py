@@ -41,6 +41,12 @@ class UserLogin(BaseModel):
     password: str
 
 
+class AccountDelete(BaseModel):
+    """The current password required to confirm an account deletion."""
+
+    password: str = Field(min_length=1, max_length=128)
+
+
 class Token(BaseModel):
     access_token: str
     token_type: str = "bearer"
